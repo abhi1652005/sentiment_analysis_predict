@@ -1,163 +1,268 @@
-import math
 import os
 import pickle
-import streamlit as st
 
-st.set_page_config(
-    page_title="Review Sentiment Analyzer",
-    page_icon="💬",
-    layout="centered",
-)
+from flask import Flask, jsonify, render_template_string, request
 
-st.markdown(
-    """
-    <style>
-    .stApp {
-        background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #0f766e 100%);
-    }
-    .block-container {
-        background: rgba(255, 255, 255, 0.97);
-        border-radius: 20px;
-        padding: 2.2rem 2.4rem !important;
-        margin-top: 2.5rem;
-        box-shadow: 0 25px 60px rgba(0, 0, 0, 0.35);
-    }
-    .badge-top {
-        display: inline-block;
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: #0d9488;
-        background: #ccfbf1;
-        padding: 5px 12px;
-        border-radius: 999px;
-        margin-bottom: 8px;
-    }
-    .result-box {
-        padding: 18px 20px;
-        border-radius: 14px;
-        border: 1px solid #e2e8f0;
-        background: #f8fafc;
-        margin-top: 16px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+app = Flask(__name__)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Load model + vectorizer once at startup
+with open(os.path.join(BASE_DIR, "sentiment.pkl"), "rb") as f:
+    model = pickle.load(f)
+with open(os.path.join(BASE_DIR, "vectorizer.pkl"), "rb") as f:
+    vectorizer = pickle.load(f)
+
+CLASSES = [str(c).lower() for c in model.classes_]
 
 
-@st.cache_resource
-def load_artifacts():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-
-    def _load(base_name: str):
-        for ext in (".pki", ".pkl"):
-            path = os.path.join(base_dir, f"{base_name}{ext}")
-            if os.path.exists(path):
-                with open(path, "rb") as f:
-                    return pickle.load(f)
-        raise FileNotFoundError(
-            f"Could not find '{base_name}.pki' or '{base_name}.pkl' in {base_dir}"
-        )
-
-    return _load("vectorizer"), _load("sentiment")
-
-
-def format_sentiment_label(raw_pred) -> str:
-    if isinstance(raw_pred, (int, float)):
-        return "Positive" if int(raw_pred) == 1 else "Negative"
-    text = str(raw_pred).strip().lower()
-    if text in {"1", "pos", "positive", "true", "yes"}:
-        return "Positive"
-    if text in {"0", "neg", "negative", "false", "no"}:
-        return "Negative"
-    return str(raw_pred).strip().title()
-
-
-def predict_review(review_text: str, vectorizer, model) -> dict:
-    features = vectorizer.transform([review_text])
-    raw_pred = model.predict(features)[0]
-    sentiment = format_sentiment_label(raw_pred)
-
-    if hasattr(model, "predict_proba"):
-        probs = model.predict_proba(features)[0]
-        classes = list(getattr(model, "classes_", []))
-        if 1 in classes:
-            pos_prob = float(probs[classes.index(1)])
-        elif "positive" in [str(c).lower() for c in classes]:
-            pos_prob = float(probs[[str(c).lower() for c in classes].index("positive")])
-        else:
-            pos_prob = float(max(probs))
-        score_value = round(pos_prob, 4)
-        bar_percent = min(max(pos_prob, 0.0), 1.0)
-        score_label = "Positive Sentiment Score"
-    elif hasattr(model, "decision_function"):
-        raw_score = float(model.decision_function(features)[0])
-        prob_like = 1.0 / (1.0 + math.exp(-max(min(raw_score, 50), -50)))
-        score_value = round(raw_score, 4)
-        bar_percent = min(max(prob_like, 0.0), 1.0)
-        score_label = "Decision Score"
-    else:
-        score_value = 1.0 if sentiment == "Positive" else 0.0
-        bar_percent = 1.0 if sentiment == "Positive" else 0.15
-        score_label = "Confidence Score"
-
+def analyze(text: str) -> dict:
+    """Return sentiment label, confidence score and per-class probabilities."""
+    X = vectorizer.transform([text])
+    probs = model.predict_proba(X)[0]
+    scores = {CLASSES[i]: float(probs[i]) for i in range(len(CLASSES))}
+    label = max(scores, key=scores.get)
     return {
-        "sentiment": sentiment,
-        "score": f"{score_value:.4f}",
-        "score_label": score_label,
-        "bar_percent": bar_percent,
+        "sentiment": label,
+        "confidence": round(scores[label] * 100, 2),
+        "positive": round(scores.get("positive", 0) * 100, 2),
+        "negative": round(scores.get("negative", 0) * 100, 2),
     }
 
 
-st.markdown('<span class="badge-top">TF-IDF Sentiment Engine</span>', unsafe_allow_html=True)
-st.title("Review Sentiment Analyzer")
-st.write("Enter a customer or product review below to classify its sentiment and inspect the model score.")
+HTML = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review Sentiment Analyzer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --pos: #16c784;
+      --neg: #ef4444;
+      --ink: #1f2937;
+      --muted: #6b7280;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      color: var(--ink);
+      background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 50%, #db2777 100%);
+      background-attachment: fixed;
+    }
+    .card {
+      width: 100%;
+      max-width: 680px;
+      background: rgba(255, 255, 255, 0.97);
+      border-radius: 24px;
+      padding: 40px 36px;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.3);
+    }
+    .header { text-align: center; margin-bottom: 28px; }
+    .header .icon { font-size: 46px; }
+    .header h1 {
+      font-size: 28px;
+      font-weight: 700;
+      margin-top: 6px;
+      background: linear-gradient(90deg, #4f46e5, #db2777);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .header p { color: var(--muted); font-size: 14px; margin-top: 6px; }
+    textarea {
+      width: 100%;
+      min-height: 150px;
+      resize: vertical;
+      padding: 16px 18px;
+      font-family: inherit;
+      font-size: 15px;
+      color: var(--ink);
+      border: 2px solid #e5e7eb;
+      border-radius: 14px;
+      outline: none;
+      transition: border-color .2s, box-shadow .2s;
+    }
+    textarea:focus {
+      border-color: #7c3aed;
+      box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.15);
+    }
+    .btn {
+      width: 100%;
+      margin-top: 16px;
+      padding: 15px;
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 600;
+      color: #fff;
+      border: none;
+      border-radius: 14px;
+      cursor: pointer;
+      background: linear-gradient(90deg, #4f46e5, #7c3aed, #db2777);
+      transition: transform .15s, box-shadow .2s;
+    }
+    .btn:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(124, 58, 237, .4); }
+    .btn:active { transform: translateY(0); }
+    .btn:disabled { opacity: .7; cursor: wait; }
+    .error {
+      margin-top: 18px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: #fef2f2;
+      color: #b91c1c;
+      font-size: 14px;
+    }
+    .result {
+      margin-top: 28px;
+      padding: 26px;
+      border-radius: 18px;
+      text-align: center;
+      animation: pop .4s ease;
+    }
+    .result.positive { background: #ecfdf5; border: 2px solid var(--pos); }
+    .result.negative { background: #fef2f2; border: 2px solid var(--neg); }
+    @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+    .emoji { font-size: 64px; line-height: 1; }
+    .label {
+      margin-top: 10px;
+      font-size: 26px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .positive .label { color: #059669; }
+    .negative .label { color: #dc2626; }
+    .conf { margin-top: 4px; font-size: 15px; color: var(--muted); }
+    .conf strong { color: var(--ink); font-size: 18px; }
+    .bars { margin-top: 22px; text-align: left; }
+    .bar-row { margin-bottom: 14px; }
+    .bar-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .track { height: 12px; background: #e5e7eb; border-radius: 99px; overflow: hidden; }
+    .fill { height: 100%; width: 0; border-radius: 99px; transition: width 1s ease; }
+    .fill.pos { background: linear-gradient(90deg, #34d399, var(--pos)); }
+    .fill.neg { background: linear-gradient(90deg, #f87171, var(--neg)); }
+    .quote {
+      margin-top: 18px;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, .7);
+      border-radius: 10px;
+      font-size: 13px;
+      font-style: italic;
+      color: var(--muted);
+      text-align: left;
+      word-break: break-word;
+    }
+    footer { margin-top: 24px; text-align: center; font-size: 12px; color: #9ca3af; }
+    @media (max-width: 480px) {
+      .card { padding: 28px 20px; }
+      .header h1 { font-size: 23px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="icon">💬</div>
+      <h1>Review Sentiment Analyzer</h1>
+      <p>Paste a review and find out if it's positive or negative.</p>
+    </div>
 
-if "review_input" not in st.session_state:
-    st.session_state["review_input"] = ""
+    <form method="POST" action="/" id="form">
+      <textarea name="review" placeholder="Type or paste your review here..." required>{{ review or '' }}</textarea>
+      <button class="btn" type="submit" id="btn">Analyze Sentiment</button>
+    </form>
 
-col1, col2 = st.columns(2)
-with col1:
-    if st.button("Sample Positive", use_container_width=True):
-        st.session_state["review_input"] = (
-            "Amazing product! Battery lasts all day and customer support was very helpful."
-        )
-with col2:
-    if st.button("Sample Negative", use_container_width=True):
-        st.session_state["review_input"] = (
-            "Very disappointed. Stopped working after two days and return process was painful."
-        )
+    {% if error %}
+      <div class="error">⚠️ {{ error }}</div>
+    {% endif %}
 
-review = st.text_area(
-    "Your Review",
-    key="review_input",
-    height=140,
-    placeholder="e.g., The build quality is solid and delivery was super fast. Totally worth it!",
-)
+    {% if result %}
+      <div class="result {{ result.sentiment }}">
+        <div class="emoji">{{ '😊' if result.sentiment == 'positive' else '😞' }}</div>
+        <div class="label">{{ result.sentiment }}</div>
+        <div class="conf">Confidence score: <strong>{{ result.confidence }}%</strong></div>
 
-if st.button("Analyze Sentiment", type="primary", use_container_width=True):
-    if not review.strip():
-        st.warning("Please enter a review before submitting.")
-    else:
-        try:
-            vectorizer, model = load_artifacts()
-            result = predict_review(review.strip(), vectorizer, model)
-            is_pos = result["sentiment"] == "Positive"
+        <div class="bars">
+          <div class="bar-row">
+            <div class="bar-head"><span>👍 Positive</span><span>{{ result.positive }}%</span></div>
+            <div class="track"><div class="fill pos" data-w="{{ result.positive }}"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-head"><span>👎 Negative</span><span>{{ result.negative }}%</span></div>
+            <div class="track"><div class="fill neg" data-w="{{ result.negative }}"></div></div>
+          </div>
+        </div>
 
-            st.markdown('<div class="result-box">', unsafe_allow_html=True)
-            res_col1, res_col2 = st.columns([2, 1])
-            with res_col1:
-                if is_pos:
-                    st.success(f"👍 Sentiment: **{result['sentiment']}**")
-                else:
-                    st.error(f"👎 Sentiment: **{result['sentiment']}**")
-            with res_col2:
-                st.metric(label=result["score_label"], value=result["score"])
+        <div class="quote">“{{ review[:300] }}{{ '…' if review|length > 300 else '' }}”</div>
+      </div>
+    {% endif %}
 
-            st.progress(result["bar_percent"])
-            st.caption(f'Reviewed text: "{review.strip()}"')
-            st.markdown("</div>", unsafe_allow_html=True)
-        except Exception as exc:
-            st.error(f"Prediction error: {exc}")
+    <footer>Powered by TF-IDF + Multinomial Naive Bayes</footer>
+  </div>
+
+  <script>
+    // Animate probability bars
+    window.addEventListener('load', function () {
+      document.querySelectorAll('.fill').forEach(function (el) {
+        setTimeout(function () { el.style.width = el.dataset.w + '%'; }, 100);
+      });
+      var r = document.querySelector('.result');
+      if (r) r.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    document.getElementById('form').addEventListener('submit', function () {
+      var b = document.getElementById('btn');
+      b.disabled = true;
+      b.textContent = 'Analyzing...';
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    result, error, review = None, None, ""
+    if request.method == "POST":
+        review = request.form.get("review", "").strip()
+        if not review:
+            error = "Please enter a review first."
+        elif len(review) > 5000:
+            error = "Review is too long (max 5000 characters)."
+        else:
+            result = analyze(review)
+    return render_template_string(HTML, result=result, error=error, review=review)
+
+
+@app.route("/predict", methods=["POST"])
+def predict_api():
+    """JSON API: POST {"review": "text"} -> sentiment + scores."""
+    data = request.get_json(silent=True) or {}
+    review = (data.get("review") or "").strip()
+    if not review:
+        return jsonify({"error": "Field 'review' is required."}), 400
+    return jsonify(analyze(review))
+
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok"})
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
