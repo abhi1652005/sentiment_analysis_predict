@@ -1,268 +1,170 @@
 import os
 import pickle
+import numpy as np
+import streamlit as st
 
-from flask import Flask, jsonify, render_template_string, request
+st.set_page_config(
+    page_title="Review Sentiment Analyzer",
+    page_icon="💬",
+    layout="centered",
+)
 
-app = Flask(__name__)
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-# Load model + vectorizer once at startup
-with open(os.path.join(BASE_DIR, "sentiment.pkl"), "rb") as f:
-    model = pickle.load(f)
-with open(os.path.join(BASE_DIR, "vectorizer.pkl"), "rb") as f:
-    vectorizer = pickle.load(f)
-
-CLASSES = [str(c).lower() for c in model.classes_]
-
-
-def analyze(text: str) -> dict:
-    """Return sentiment label, confidence score and per-class probabilities."""
-    X = vectorizer.transform([text])
-    probs = model.predict_proba(X)[0]
-    scores = {CLASSES[i]: float(probs[i]) for i in range(len(CLASSES))}
-    label = max(scores, key=scores.get)
-    return {
-        "sentiment": label,
-        "confidence": round(scores[label] * 100, 2),
-        "positive": round(scores.get("positive", 0) * 100, 2),
-        "negative": round(scores.get("negative", 0) * 100, 2),
-    }
-
-
-HTML = """
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Review Sentiment Analyzer</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <style>
-    :root {
-      --pos: #16c784;
-      --neg: #ef4444;
-      --ink: #1f2937;
-      --muted: #6b7280;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: 'Poppins', system-ui, -apple-system, 'Segoe UI', sans-serif;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      color: var(--ink);
-      background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 50%, #db2777 100%);
-      background-attachment: fixed;
-    }
-    .card {
-      width: 100%;
-      max-width: 680px;
-      background: rgba(255, 255, 255, 0.97);
-      border-radius: 24px;
-      padding: 40px 36px;
-      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.3);
-    }
-    .header { text-align: center; margin-bottom: 28px; }
-    .header .icon { font-size: 46px; }
-    .header h1 {
-      font-size: 28px;
-      font-weight: 700;
-      margin-top: 6px;
-      background: linear-gradient(90deg, #4f46e5, #db2777);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-    }
-    .header p { color: var(--muted); font-size: 14px; margin-top: 6px; }
-    textarea {
-      width: 100%;
-      min-height: 150px;
-      resize: vertical;
-      padding: 16px 18px;
-      font-family: inherit;
-      font-size: 15px;
-      color: var(--ink);
-      border: 2px solid #e5e7eb;
-      border-radius: 14px;
-      outline: none;
-      transition: border-color .2s, box-shadow .2s;
-    }
-    textarea:focus {
-      border-color: #7c3aed;
-      box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.15);
-    }
-    .btn {
-      width: 100%;
-      margin-top: 16px;
-      padding: 15px;
-      font-family: inherit;
-      font-size: 16px;
-      font-weight: 600;
-      color: #fff;
-      border: none;
-      border-radius: 14px;
-      cursor: pointer;
-      background: linear-gradient(90deg, #4f46e5, #7c3aed, #db2777);
-      transition: transform .15s, box-shadow .2s;
-    }
-    .btn:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(124, 58, 237, .4); }
-    .btn:active { transform: translateY(0); }
-    .btn:disabled { opacity: .7; cursor: wait; }
-    .error {
-      margin-top: 18px;
-      padding: 12px 16px;
-      border-radius: 12px;
-      background: #fef2f2;
-      color: #b91c1c;
-      font-size: 14px;
-    }
-    .result {
-      margin-top: 28px;
-      padding: 26px;
-      border-radius: 18px;
-      text-align: center;
-      animation: pop .4s ease;
-    }
-    .result.positive { background: #ecfdf5; border: 2px solid var(--pos); }
-    .result.negative { background: #fef2f2; border: 2px solid var(--neg); }
-    @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
-    .emoji { font-size: 64px; line-height: 1; }
-    .label {
-      margin-top: 10px;
-      font-size: 26px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 1px;
-    }
-    .positive .label { color: #059669; }
-    .negative .label { color: #dc2626; }
-    .conf { margin-top: 4px; font-size: 15px; color: var(--muted); }
-    .conf strong { color: var(--ink); font-size: 18px; }
-    .bars { margin-top: 22px; text-align: left; }
-    .bar-row { margin-bottom: 14px; }
-    .bar-head {
-      display: flex;
-      justify-content: space-between;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 6px;
-    }
-    .track { height: 12px; background: #e5e7eb; border-radius: 99px; overflow: hidden; }
-    .fill { height: 100%; width: 0; border-radius: 99px; transition: width 1s ease; }
-    .fill.pos { background: linear-gradient(90deg, #34d399, var(--pos)); }
-    .fill.neg { background: linear-gradient(90deg, #f87171, var(--neg)); }
-    .quote {
-      margin-top: 18px;
-      padding: 12px 16px;
-      background: rgba(255, 255, 255, .7);
-      border-radius: 10px;
-      font-size: 13px;
-      font-style: italic;
-      color: var(--muted);
-      text-align: left;
-      word-break: break-word;
-    }
-    footer { margin-top: 24px; text-align: center; font-size: 12px; color: #9ca3af; }
-    @media (max-width: 480px) {
-      .card { padding: 28px 20px; }
-      .header h1 { font-size: 23px; }
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="header">
-      <div class="icon">💬</div>
-      <h1>Review Sentiment Analyzer</h1>
-      <p>Paste a review and find out if it's positive or negative.</p>
+st.markdown(
+    """
+    <style>
+        .main-header {
+            text-align: center;
+            padding: 1.2rem 1rem;
+            border-radius: 14px;
+            background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+            color: #f8fafc;
+            margin-bottom: 1.5rem;
+        }
+        .main-header h1 {
+            margin: 0;
+            font-size: 1.9rem;
+        }
+        .main-header p {
+            margin: 0.4rem 0 0;
+            color: #cbd5e1;
+            font-size: 0.95rem;
+        }
+        .result-card {
+            padding: 1.25rem 1.5rem;
+            border-radius: 12px;
+            margin-top: 1rem;
+            border: 1px solid #e2e8f0;
+            background-color: #ffffff;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+        }
+        .badge-pos {
+            display: inline-block;
+            padding: 0.35rem 0.85rem;
+            border-radius: 999px;
+            background-color: #dcfce7;
+            color: #166534;
+            font-weight: 700;
+            font-size: 1rem;
+        }
+        .badge-neg {
+            display: inline-block;
+            padding: 0.35rem 0.85rem;
+            border-radius: 999px;
+            background-color: #fee2e2;
+            color: #991b1b;
+            font-weight: 700;
+            font-size: 1rem;
+        }
+        .badge-neu {
+            display: inline-block;
+            padding: 0.35rem 0.85rem;
+            border-radius: 999px;
+            background-color: #e0f2fe;
+            color: #075985;
+            font-weight: 700;
+            font-size: 1rem;
+        }
+    </style>
+    <div class="main-header">
+        <h1>💬 Review Sentiment Analyzer</h1>
+        <p>Enter a customer or product review to predict sentiment and confidence score</p>
     </div>
-
-    <form method="POST" action="/" id="form">
-      <textarea name="review" placeholder="Type or paste your review here..." required>{{ review or '' }}</textarea>
-      <button class="btn" type="submit" id="btn">Analyze Sentiment</button>
-    </form>
-
-    {% if error %}
-      <div class="error">⚠️ {{ error }}</div>
-    {% endif %}
-
-    {% if result %}
-      <div class="result {{ result.sentiment }}">
-        <div class="emoji">{{ '😊' if result.sentiment == 'positive' else '😞' }}</div>
-        <div class="label">{{ result.sentiment }}</div>
-        <div class="conf">Confidence score: <strong>{{ result.confidence }}%</strong></div>
-
-        <div class="bars">
-          <div class="bar-row">
-            <div class="bar-head"><span>👍 Positive</span><span>{{ result.positive }}%</span></div>
-            <div class="track"><div class="fill pos" data-w="{{ result.positive }}"></div></div>
-          </div>
-          <div class="bar-row">
-            <div class="bar-head"><span>👎 Negative</span><span>{{ result.negative }}%</span></div>
-            <div class="track"><div class="fill neg" data-w="{{ result.negative }}"></div></div>
-          </div>
-        </div>
-
-        <div class="quote">“{{ review[:300] }}{{ '…' if review|length > 300 else '' }}”</div>
-      </div>
-    {% endif %}
-
-    <footer>Powered by TF-IDF + Multinomial Naive Bayes</footer>
-  </div>
-
-  <script>
-    // Animate probability bars
-    window.addEventListener('load', function () {
-      document.querySelectorAll('.fill').forEach(function (el) {
-        setTimeout(function () { el.style.width = el.dataset.w + '%'; }, 100);
-      });
-      var r = document.querySelector('.result');
-      if (r) r.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
-    document.getElementById('form').addEventListener('submit', function () {
-      var b = document.getElementById('btn');
-      b.disabled = true;
-      b.textContent = 'Analyzing...';
-    });
-  </script>
-</body>
-</html>
-"""
+    """,
+    unsafe_allow_html=True,
+)
 
 
-@app.route("/", methods=["GET", "POST"])
-def index():
-    result, error, review = None, None, ""
-    if request.method == "POST":
-        review = request.form.get("review", "").strip()
-        if not review:
-            error = "Please enter a review first."
-        elif len(review) > 5000:
-            error = "Review is too long (max 5000 characters)."
+@st.cache_resource
+def load_artifacts(model_path: str = "sentiment.pkl", vec_path: str = "vectorizer.pkl"):
+    if not os.path.exists(model_path) or not os.path.exists(vec_path):
+        return None, None
+    with open(model_path, "rb") as f_model:
+        model = pickle.load(f_model)
+    with open(vec_path, "rb") as f_vec:
+        vectorizer = pickle.load(f_vec)
+    return model, vectorizer
+
+
+def format_sentiment_label(raw_pred) -> str:
+    if isinstance(raw_pred, (int, np.integer)):
+        return "Positive" if raw_pred == 1 else "Negative"
+    text = str(raw_pred).strip().lower()
+    if text in {"1", "pos", "positive", "good"}:
+        return "Positive"
+    if text in {"0", "-1", "neg", "negative", "bad"}:
+        return "Negative"
+    return str(raw_pred).capitalize()
+
+
+def compute_score(model, features) -> tuple[float, str]:
+    # Case 1: Classifier supports predict_proba (e.g., LogisticRegression, MultinomialNB, RandomForest)
+    if hasattr(model, "predict_proba"):
+        probs = model.predict_proba(features)[0]
+        score = float(np.max(probs)) * 100.0
+        return score, "Confidence Probability"
+
+    # Case 2: Margin-based classifier (e.g., LinearSVC / SVC without probability=True)
+    if hasattr(model, "decision_function"):
+        margin = float(np.ravel(model.decision_function(features))[0])
+        # Map signed margin via sigmoid to [0%, 100%]
+        prob_like = 1.0 / (1.0 + np.exp(-margin))
+        score = max(prob_like, 1.0 - prob_like) * 100.0
+        return score, "Decision Score (Sigmoid Scaled)"
+
+    return 100.0, "Model Prediction"
+
+
+model, vectorizer = load_artifacts()
+
+if model is None or vectorizer is None:
+    st.error(
+        "Could not find `sentiment.pkl` and/or `vectorizer.pkl` in the current directory. "
+        "Place both pickle files next to `app.py` and refresh."
+    )
+    st.stop()
+
+review_text = st.text_area(
+    "Write or paste a review below:",
+    height=140,
+    placeholder="Example: The battery life is amazing and the build quality feels very solid!",
+)
+
+col_btn1, col_btn2 = st.columns([1, 4])
+with col_btn1:
+    analyze_clicked = st.button("Analyze Sentiment", type="primary", use_container_width=True)
+
+if analyze_clicked:
+    cleaned = review_text.strip()
+    if not cleaned:
+        st.warning("Please enter a review before clicking **Analyze Sentiment**.")
+    else:
+        X_vec = vectorizer.transform([cleaned])
+        raw_pred = model.predict(X_vec)[0]
+        sentiment = format_sentiment_label(raw_pred)
+        score, score_type = compute_score(model, X_vec)
+
+        if sentiment == "Positive":
+            badge_class = "badge-pos"
+            bar_value = min(max(score / 100.0, 0.0), 1.0)
+        elif sentiment == "Negative":
+            badge_class = "badge-neg"
+            bar_value = min(max(score / 100.0, 0.0), 1.0)
         else:
-            result = analyze(review)
-    return render_template_string(HTML, result=result, error=error, review=review)
+            badge_class = "badge-neu"
+            bar_value = min(max(score / 100.0, 0.0), 1.0)
 
-
-@app.route("/predict", methods=["POST"])
-def predict_api():
-    """JSON API: POST {"review": "text"} -> sentiment + scores."""
-    data = request.get_json(silent=True) or {}
-    review = (data.get("review") or "").strip()
-    if not review:
-        return jsonify({"error": "Field 'review' is required."}), 400
-    return jsonify(analyze(review))
-
-
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok"})
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=False)
+        st.markdown(
+            f"""
+            <div class="result-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <span class="{badge_class}">{sentiment}</span>
+                    <span style="font-size:1.35rem; font-weight:700; color:#0f172a;">{score:.2f}%</span>
+                </div>
+                <p style="margin:0.75rem 0 0; color:#475569; font-size:0.9rem;">
+                    <strong>Metric:</strong> {score_type}
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.progress(bar_value)
