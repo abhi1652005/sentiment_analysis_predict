@@ -1,3 +1,5 @@
-streamlit
+flask
+gunicorn
 scikit-learn
 numpy
+scipy
